@@ -1,242 +1,224 @@
-# Linear MCP Server
+# linear-mcp-server
 
-[![MCP](https://img.shields.io/badge/MCP-Compatible-blue)](https://modelcontextprotocol.io)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.6-blue)](https://www.typescriptlang.org)
-[![Linear](https://img.shields.io/badge/Linear-SDK-purple)](https://linear.app)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
+Local-cache and dry-run-safe Linear issue tracking MCP server and CLI, implemented with pure Python 3.10+ standard library modules (zero runtime dependencies).
 
-MCP server for Linear — smart search, velocity analysis, stale issue detection, priority suggestions, and workload reports.
+`linear-mcp-server` speaks stdio JSON-RPC 2.0 (Model Context Protocol) and provides direct CLI subcommands for querying issues, staging mutations with `--dry-run`, transitioning workflow states with an audit log, computing cycle velocity analytics, and exporting Markdown sprint digests. It runs both live against the Linear GraphQL API (when `LINEAR_API_KEY` is set) and offline against a local SQLite workspace mirror.
 
-## Features
+## Architecture
 
-- **Smart Search** — Natural language queries parsed into Linear filters (team, priority, type, date range, assignee)
-- **Velocity Analysis** — Track weekly throughput, trend direction, and top contributors
-- **Stale Issue Detection** — Find open issues with no activity for configurable periods
-- **Priority Suggestions** — Analyze issue content for urgency signals and suggest priority levels
-- **Workload Reports** — Group open issues by assignee with priority breakdowns
-- **Full CRUD** — Create, read, update, and search Linear issues
-
-## Tools
-
-| Tool | Description |
-|------|-------------|
-| `list_teams` | List all Linear teams |
-| `list_issues` | List issues with optional filters |
-| `get_issue` | Get full details of a specific issue |
-| `create_issue` | Create a new issue |
-| `update_issue_status` | Move an issue to a different workflow state |
-| `search_issues` | Full-text search across all issues |
-| `list_users` | List all workspace users |
-| `list_workflow_states` | List workflow states for a team |
-| `smart_search` | Natural language query with intelligent filtering |
-| `analyze_velocity` | Team velocity analysis over N weeks |
-| `detect_stale_issues` | Find inactive issues |
-| `suggest_priority` | AI-powered priority recommendations |
-| `workload_report` | Team workload distribution |
+```text
++----------------------+        stdio JSON-RPC 2.0        +------------------------+
+| MCP Client / Agent   | <------------------------------> | linear_mcp.mcp_server  |
++----------------------+                                  +-----------+------------+
+                                                                      |
++----------------------+           CLI subcommands                    v
+| Developer Terminal   | ------------------------------> +-------------------------+
++----------------------+                                 |   linear_mcp.service    |
+                                                         +-----+-------------+-----+
+                                                               |             |
+                                    live GraphQL (urllib)      |             |  local-first cache
+                                                               v             v  & dry-run staging
+                                                  +-----------------+   +--------------------+
+                                                  | Linear GraphQL  |   | Local SQLite Store |
+                                                  | api.linear.app  |   | issues, cycles,    |
+                                                  +-----------------+   | history, staged    |
+                                                                        +---------+----------+
+                                                                                  |
+                                                                                  v
+                                                                        +--------------------+
+                                                                        | Analytics & Digest |
+                                                                        | velocity, blockers,|
+                                                                        | Markdown summary   |
+                                                                        +--------------------+
+```
 
 ## Installation
 
+Requires Python 3.10 or newer. No external runtime packages are needed.
+
 ```bash
-npm install linear-mcp-server
+pip install git+https://github.com/amanhammadK/linear-mcp-server.git
 ```
 
-### From Source
+For local development:
 
 ```bash
-git clone https://github.com/your-org/linear-mcp-server.git
+git clone https://github.com/amanhammadK/linear-mcp-server.git
 cd linear-mcp-server
-npm install
-npm run build
+pip install -e ".[dev]"
 ```
 
-## Usage
+## Quick Start
 
-### MCP Server Configuration
+### 1. Offline / Local-First Triage
+
+Seed a local SQLite workspace to test queries, dry-run staging, and sprint analytics without touching production Linear:
+
+```bash
+linear-mcp-server --db ./workspace.db --mode local seed
+linear-mcp-server --db ./workspace.db --mode local list-issues --team ENG
+```
+
+Sample output:
+
+```text
+ID           STATE         PRI      ASSIGNEE     PTS   TITLE
+--------------------------------------------------------------------------------------
+ENG-104      Blocked       Urgent   priya        2     Rotate webhook signing keys for Linear sync worker
+ENG-102      Done          Urgent   omar         5     Implement dry-run staging queue for issue mutations
+ENG-103      In Progress   High     nina         3     Migrate GraphQL pagination to cursor-based batching
+ENG-101      Done          High     nina         3     Add SQLite WAL mode and index coverage for mirror queries
+ENG-105      In Review     Medium   omar         2     Generate Markdown sprint digest with carry-over metrics
+ENG-106      Todo          Low      priya        1     Document offline triage workflow for release engineers
+
+Total: 6 issue(s) [source=local_cache]
+```
+
+### 2. Dry-Run Mutation Staging
+
+Validate and stage issue creation or state transitions locally without committing to the active issue table or live Linear workspace:
+
+```bash
+linear-mcp-server --db ./workspace.db --mode local create-issue \
+  --team ENG \
+  --title "Add cursor-based sync checkpointing" \
+  --priority 2 \
+  --cycle ENG-C12 \
+  --labels "sync,storage" \
+  --estimate 3 \
+  --dry-run
+```
+
+Sample output:
+
+```text
+Staged dry-run issue ENG-DRY-001 as STAGE-0001 without committing.
+```
+
+Inspect or clear pending staged operations:
+
+```bash
+linear-mcp-server --db ./workspace.db staged
+linear-mcp-server --db ./workspace.db staged --clear
+```
+
+### 3. Cycle Velocity and Markdown Digest
+
+```bash
+linear-mcp-server --db ./workspace.db --mode local cycle-velocity --cycle ENG-C12
+```
+
+Sample output:
+
+```text
+Cycle Velocity: Cycle 12 - Local Mirror & Analytics (ENG-C12)
+Team:            ENG | Status: active
+Window:          2026-12-01 to 2026-12-15
+Issues Done:     2 / 6 (33.3%)
+Points Done:     8 / 16 (50%)
+Carry-Over:      2 issue(s), 5 pts
+Blocked:         1 issue(s)
+Avg Cycle Time:  78.0 hours
+
+Blocked Items:
+  - ENG-104: Rotate webhook signing keys for Linear sync worker (state=Blocked; label=blocked; depends on OPS-21 (In Progress))
+
+Carry-Over Items:
+  - ENG-103 [In Progress]: Migrate GraphQL pagination to cursor-based batching (carried over from ENG-C11)
+  - ENG-104 [Blocked]: Rotate webhook signing keys for Linear sync worker (carried over from ENG-C11)
+```
+
+Export a Markdown sprint summary to stdout or a file:
+
+```bash
+linear-mcp-server --db ./workspace.db --mode local export-digest \
+  --cycle ENG-C12 \
+  --include-staged \
+  --output sprint-12-digest.md
+```
+
+### 4. Live Linear Sync
+
+Set `LINEAR_API_KEY` to mirror live Linear teams, cycles, and issues into SQLite and execute live GraphQL mutations:
+
+```bash
+export LINEAR_API_KEY="lin_api_..."
+linear-mcp-server --db ./workspace.db sync --team ENG
+```
+
+In `--mode auto` (the default), live reads mirror into SQLite and automatically fall back to the local cache with a warning if the Linear API is unreachable.
+
+## MCP Server Configuration
+
+Run the stdio JSON-RPC 2.0 server directly:
+
+```bash
+linear-mcp-server --db ~/.linear-mcp/workspace.db serve
+```
+
+Example MCP client configuration (Claude Desktop, Cursor, or any stdio MCP host):
 
 ```json
 {
   "mcpServers": {
     "linear": {
-      "command": "node",
-      "args": ["path/to/linear-mcp-server/dist/index.js"],
+      "command": "linear-mcp-server",
+      "args": ["--db", "/path/to/workspace.db", "serve"],
       "env": {
-        "LINEAR_API_KEY": "lin_api_your_key_here"
+        "LINEAR_API_KEY": "lin_api_..."
       }
     }
   }
 }
 ```
 
-### Smart Search
+### Exposed MCP Tools
 
-```typescript
-const result = await client.callTool({
-  name: "smart_search",
-  arguments: {
-    query: "urgent bugs in Auth team this week"
-  }
-});
+| Tool | Read-Only | Destructive | Description |
+| --- | --- | --- | --- |
+| `list_issues` | `true` | `false` | Filter issues by team, state, assignee, cycle, label, priority, search text, or blocker status. |
+| `get_issue` | `true` | `false` | Return full issue details, blocker status, cycle metadata, and state transition history. |
+| `create_issue` | `false` | `false` | Create an issue locally or in live Linear; pass `dry_run: true` to validate and stage safely. |
+| `update_state` | `false` | `false` | Transition workflow state with audit logging; pass `dry_run: true` to stage safely. |
+| `cycle_velocity` | `true` | `false` | Compute issue/point completion rates, carry-over items, blocked items, and average cycle time. |
+| `export_digest` | `true` | `false` | Generate a structured Markdown sprint summary for a cycle. |
 
-// Returns:
-// {
-//   "query": "urgent bugs in Auth team this week",
-//   "filters": {
-//     "team": "Auth",
-//     "priority": "urgent",
-//     "type": "Bug",
-//     "createdAfter": "2024-01-15"
-//   },
-//   "results": [...]
-// }
-```
+## CLI Reference
 
-### Analyze Team Velocity
+Global flags:
 
-```typescript
-const result = await client.callTool({
-  name: "analyze_velocity",
-  arguments: {
-    teamId: "team-uuid",
-    weeks: 6
-  }
-});
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--db PATH` | `~/.linear-mcp/workspace.db` | Path to the local SQLite mirror database. |
+| `--mode {auto,local,live}` | `auto` | `auto` uses live API when `LINEAR_API_KEY` is set, `local` stays offline, `live` requires API access. |
+| `--format {text,json}` | `text` | Output format for CLI subcommands. |
+| `--version` | - | Print installed package version. |
 
-// Returns weekly throughput, trend analysis, top contributors
-```
+Subcommands:
 
-### Detect Stale Issues
+| Subcommand | Key Flags | Description |
+| --- | --- | --- |
+| `serve` | - | Start the stdio JSON-RPC 2.0 MCP server. |
+| `seed` | - | Populate SQLite with sample teams, cycles, and issues. |
+| `sync` | `--team`, `--limit` | Mirror teams, cycles, and issues from live Linear GraphQL API. |
+| `staged` | `--clear` | List or clear locally staged `--dry-run` operations. |
+| `list-issues` | `--team`, `--state`, `--assignee`, `--cycle`, `--label`, `--priority`, `--blocked-only`, `--search`, `--limit`, `--include-staged`, `--refresh` | Query issues from local mirror or live API. |
+| `get-issue` | `IDENTIFIER`, `--refresh` | Show full issue detail, blocker state, and transition history. |
+| `create-issue` | `--team`, `--title`, `--description`, `--priority`, `--state`, `--assignee`, `--cycle`, `--labels`, `--estimate`, `--blocked-by`, `--dry-run` | Create a new issue or stage a dry-run draft. |
+| `update-state` | `IDENTIFIER`, `STATE`, `--comment`, `--dry-run` | Transition workflow state and append an audit entry. |
+| `cycle-velocity` | `--cycle`, `--team` | Compute completion rate, carry-over, blocked items, and cycle time. |
+| `export-digest` | `--cycle`, `--team`, `--no-blocked`, `--no-carryover`, `--include-staged`, `--output` | Generate a Markdown sprint digest. |
 
-```typescript
-const result = await client.callTool({
-  name: "detect_stale_issues",
-  arguments: {
-    teamId: "team-uuid",
-    staleDays: 7
-  }
-});
+Exit codes: `0` on success, `1` on not-found or Linear API error, `2` on validation or configuration error.
 
-// Returns grouped stale issues with time-in-status data
-```
-
-### Suggest Priority
-
-```typescript
-const result = await client.callTool({
-  name: "suggest_priority",
-  arguments: {
-    issueIds: ["issue-uuid-1", "issue-uuid-2"]
-  }
-});
-
-// Returns priority suggestions with confidence scores and reasoning
-```
-
-### Workload Report
-
-```typescript
-const result = await client.callTool({
-  name: "workload_report",
-  arguments: { teamId: "team-uuid" }
-});
-
-// Returns per-person issue counts, priority breakdowns, overloaded members
-```
-
-## Architecture
-
-```
-┌─────────────────────────────────────────────┐
-│             MCP Client (IDE/Agent)          │
-└──────────────────┬──────────────────────────┘
-                   │
-                   ▼
-┌─────────────────────────────────────────────┐
-│          Linear MCP Server                  │
-│  ┌─────────────┐  ┌──────────────────────┐  │
-│  │ Smart Search │  │ Velocity Analyzer    │  │
-│  │ NL → Filters │  │ • Weekly throughput  │  │
-│  └──────┬──────┘  │ • Trend detection    │  │
-│         │         └──────────┬───────────┘  │
-│  ┌──────┴──────┐  ┌─────────┴──────────┐   │
-│  │   Stale     │  │  Priority           │   │
-│  │  Detector   │  │  Suggester          │   │
-│  └──────┬──────┘  └─────────┬──────────┘   │
-│         │                   │              │
-│         ▼                   ▼              │
-│  ┌──────────────────────────────────────┐   │
-│  │        Linear SDK (GraphQL)          │   │
-│  │  • Issue CRUD                        │   │
-│  │  • Team management                   │   │
-│  │  • Workflow states                   │   │
-│  └──────────────────────────────────────┘   │
-└─────────────────────────────────────────────┘
-```
-
-## Smart Search Parsing
-
-| Intent | Example | Filter Applied |
-|--------|---------|----------------|
-| Team | "in Auth team" | `team.name = "Auth"` |
-| Priority | "urgent", "high priority" | `priority = urgent` |
-| Type | "bugs", "features" | `type = Bug` |
-| Date | "this week", "last 7 days" | `createdAt >= date` |
-| Assignee | "assigned to Alice" | `assignee.name = "Alice"` |
-| Status | "in progress", "done" | `state.name = "In Progress"` |
-
-## Velocity Analysis
-
-Calculates:
-- **Weekly throughput**: Issues completed per week
-- **Trend**: Improving, declining, or stable (based on linear regression slope)
-- **Top contributors**: Engineers with highest completion rates
-- **Created vs completed**: Balance of incoming vs outgoing work
-
-## Priority Suggestion Algorithm
-
-Analyzes issue titles and descriptions for urgency signals:
-
-| Signal | Priority | Confidence |
-|--------|----------|------------|
-| "production down", "outage" | Urgent | 0.95 |
-| "blocker", "critical" | Urgent | 0.90 |
-| "security", "vulnerability" | Urgent | 0.85 |
-| "regression", "broken" | High | 0.80 |
-| "improvement", "enhancement" | Medium | 0.60 |
-| "nice to have", "cosmetic" | Low | 0.50 |
-
-## Environment Variables
-
-| Variable | Description | Required |
-|----------|-------------|----------|
-| `LINEAR_API_KEY` | Linear API key (starts with `lin_api_`) | Yes |
-
-### Generating a Linear API Key
-
-1. Go to Linear → Settings → API
-2. Click "Create Key"
-3. Copy the key (format: `lin_api_...`)
-
-## Create Issue Example
-
-```typescript
-const result = await client.callTool({
-  name: "create_issue",
-  arguments: {
-    teamId: "team-uuid",
-    title: "Fix login timeout on mobile devices",
-    description: "Users on iOS are experiencing 30-second timeouts when logging in. Affects ~15% of mobile users.",
-    priority: 2,
-    assigneeId: "user-uuid"
-  }
-});
-```
-
-## Testing
+## Development
 
 ```bash
-npm test
+ruff format --check src tests
+ruff check src tests
+pytest
 ```
 
 ## License
 
-MIT
+MIT License. See [LICENSE](LICENSE).
